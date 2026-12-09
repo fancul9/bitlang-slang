@@ -1,0 +1,8 @@
+// Logical shift example from Section 5
+// (200 * 4) mod 256 = 32
+// Expected output:
+//   DEC: 32
+//   BIN: 00100000
+//   HEX: 0x20
+load 200;
+shl 2

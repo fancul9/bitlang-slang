@@ -1,0 +1,18 @@
+// All bit operations and instructions combined
+// Expected output:
+//   DEC: 148
+//   BIN: 10010100
+//   HEX: 0x94
+load 170;
+and 240;
+or 15;
+xor 85;
+not;
+shl 1;
+shr 1;
+rol 3;
+ror 3;
+setbit 7;
+resetbit 0;
+togglebit 4;
+skip

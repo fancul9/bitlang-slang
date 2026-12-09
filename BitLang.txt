@@ -1,0 +1,474 @@
+// -------------------------------------------------------------------------
+// BitLang.txt
+// Complete SLANG specification of the BitLang domain-specific language
+// (8-bit unsigned register bit-manipulation language)
+//
+// Includes:
+//   - Abstract syntax (syntactic domains)
+//   - Pretty-printer
+//   - Concrete syntax / ANTLR4 parser (head/tail right-associative sequences)
+//   - Type system (operand range validation via SLANG judgments)
+//   - Denotational semantics: B[[S]] : Byte -> Byte
+//   - Natural (big-step) operational semantics: <S, x> -> y
+// -------------------------------------------------------------------------
+
+language BitLang
+{
+  target java
+  {
+    header
+    {#
+      package lang.bitlang;
+      import java.math.BigInteger;
+      import java.util.*;
+      import static lang.bitlang.BitLang.*;
+    #}
+  }
+
+  // -----------------------------------------------------------------------
+  // 1. Abstract syntax (syntactic domains)
+  // -----------------------------------------------------------------------
+  domains
+  {
+    // Integer literal supporting signed inputs so invalid negative operands
+    // (e.g., "shl -1") are parsed and caught cleanly by the type system.
+    IntLit  = Pos[NUM] + Neg[NUM];
+
+    // All BitLang instructions plus recursive head/tail sequence S1; S2.
+    Stmt    = Load[IntLit]
+            + And[IntLit]
+            + Or[IntLit]
+            + Xor[IntLit]
+            + Not
+            + Shl[IntLit]
+            + Shr[IntLit]
+            + Rol[IntLit]
+            + Ror[IntLit]
+            + SetBit[IntLit]
+            + ResetBit[IntLit]
+            + ToggleBit[IntLit]
+            + Skip
+            + Seq[Stmt, Stmt];
+
+    // Top-level program wrapping a statement (single instruction or sequence).
+    Program = Prog[Stmt];
+  }
+
+  // -----------------------------------------------------------------------
+  // 2. Printer (AST -> concrete text representation)
+  // -----------------------------------------------------------------------
+  printer
+  {
+    domain IntLit
+    {
+      case Pos[n] → # _result = n; #;
+      case Neg[n] → # _result = "-" + n; #;
+    }
+
+    domain Stmt
+    {
+      case Load[n]      → # _result = "load " + n; #;
+      case And[n]       → # _result = "and " + n; #;
+      case Or[n]        → # _result = "or " + n; #;
+      case Xor[n]       → # _result = "xor " + n; #;
+      case Not          → # _result = "not"; #;
+      case Shl[n]       → # _result = "shl " + n; #;
+      case Shr[n]       → # _result = "shr " + n; #;
+      case Rol[n]       → # _result = "rol " + n; #;
+      case Ror[n]       → # _result = "ror " + n; #;
+      case SetBit[i]    → # _result = "setbit " + i; #;
+      case ResetBit[i]  → # _result = "resetbit " + i; #;
+      case ToggleBit[i] → # _result = "togglebit " + i; #;
+      case Skip         → # _result = "skip"; #;
+      case Seq[s1, s2]  → # _result = s1 + "; " + s2; #;
+    }
+
+    domain Program
+    {
+      case Prog[s] → # _result = s.toString(); #;
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // 3. Concrete syntax / ANTLR4 parser
+  // -----------------------------------------------------------------------
+  // Sequences are right-associative (head/tail): S1; S2; S3 = S1; (S2; S3)
+  parser antlr4
+  {
+    domain IntLit
+    {
+      case # n=dNUM #     → Pos[n];
+      case # '-' n=dNUM # → Neg[n];
+    }
+
+    domain Stmt
+    {
+      case # 'load' n=dIntLit #      → Load[n];
+      case # 'and' n=dIntLit #       → And[n];
+      case # 'or' n=dIntLit #        → Or[n];
+      case # 'xor' n=dIntLit #       → Xor[n];
+      case # 'not' #                   → Not;
+      case # 'shl' n=dIntLit #       → Shl[n];
+      case # 'shr' n=dIntLit #       → Shr[n];
+      case # 'rol' n=dIntLit #       → Rol[n];
+      case # 'ror' n=dIntLit #       → Ror[n];
+      case # 'setbit' i=dIntLit #    → SetBit[i];
+      case # 'resetbit' i=dIntLit #  → ResetBit[i];
+      case # 'togglebit' i=dIntLit # → ToggleBit[i];
+      case # 'skip' #                  → Skip;
+      case # <assoc=right> s1=dStmt ';' s2=dStmt # → Seq[s1, s2];
+      case # '(' s=dStmt ')' #       → # $_result = $s._result; #;
+    }
+
+    domain Program
+    {
+      case # s=dStmt EOF # → Prog[s];
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // 4. Shared helper definitions (type checking & 8-bit arithmetic)
+  // -----------------------------------------------------------------------
+  code
+  {#
+    public static final BigInteger ZERO  = BigInteger.ZERO;
+    public static final BigInteger SEVEN = BigInteger.valueOf(7);
+    public static final BigInteger EIGHT = BigInteger.valueOf(8);
+    public static final BigInteger MAX_BYTE = BigInteger.valueOf(255);
+
+    public static class TypeError extends RuntimeException
+    {
+      public TypeError(String msg) { super(msg); }
+    }
+
+    public static void check(boolean cond, String msg)
+    {
+      if (!cond) throw new TypeError(msg);
+    }
+
+    public static void checkByte(BigInteger n)
+    {
+      check(n.compareTo(ZERO) >= 0 && n.compareTo(MAX_BYTE) <= 0,
+            "TypeError: byte operand " + n + " is out of range [0, 255]");
+    }
+
+    public static void checkBitIndex(BigInteger i)
+    {
+      check(i.compareTo(ZERO) >= 0 && i.compareTo(SEVEN) <= 0,
+            "TypeError: bit index " + i + " is out of range [0, 7]");
+    }
+
+    public static void checkNonNeg(BigInteger n)
+    {
+      check(n.compareTo(ZERO) >= 0,
+            "TypeError: shift/rotation operand " + n + " must be >= 0");
+    }
+
+    // Logical shift left over an 8-bit unsigned register: (x * 2^n) mod 256
+    // For n >= 8, all bits are shifted out, yielding 0.
+    public static int shl8(int x, BigInteger n)
+    {
+      if (n.compareTo(EIGHT) >= 0) return 0;
+      int shift = n.intValue();
+      return (x << shift) & 0xFF;
+    }
+
+    // Logical shift right over an 8-bit unsigned register: floor(x / 2^n)
+    // For n >= 8, all bits are shifted out, yielding 0.
+    public static int shr8(int x, BigInteger n)
+    {
+      if (n.compareTo(EIGHT) >= 0) return 0;
+      int shift = n.intValue();
+      return (x & 0xFF) >>> shift;
+    }
+
+    // Cyclic rotation left over 8 bits: k = n mod 8
+    // For k = 0: x; for 1 <= k <= 7: ((x << k) | (x >>> (8 - k))) & 255
+    public static int rol8(int x, BigInteger n)
+    {
+      int k = n.mod(EIGHT).intValue();
+      if (k == 0) return x & 0xFF;
+      int v = x & 0xFF;
+      return ((v << k) | (v >>> (8 - k))) & 0xFF;
+    }
+
+    // Cyclic rotation right over 8 bits: k = n mod 8
+    // For k = 0: x; for 1 <= k <= 7: ((x >>> k) | (x << (8 - k))) & 255
+    public static int ror8(int x, BigInteger n)
+    {
+      int k = n.mod(EIGHT).intValue();
+      if (k == 0) return x & 0xFF;
+      int v = x & 0xFF;
+      return ((v >>> k) | (v << (8 - k))) & 0xFF;
+    }
+  #}
+
+  // -----------------------------------------------------------------------
+  // 5. Type system (static operand validation)
+  // -----------------------------------------------------------------------
+  // Byte operand judgment: 0 <= n <= 255
+  judgment ⊢ IntLit: byteVal
+  {
+    inference ⊢ Pos[n]: byteVal
+    {
+      # checkByte(new BigInteger(n)); #
+    }
+    inference ⊢ Neg[n]: byteVal
+    {
+      # checkByte(new BigInteger(n).negate()); #
+    }
+  }
+
+  // Bit index judgment: 0 <= i <= 7
+  judgment ⊢ IntLit: bitIndex
+  {
+    inference ⊢ Pos[n]: bitIndex
+    {
+      # checkBitIndex(new BigInteger(n)); #
+    }
+    inference ⊢ Neg[n]: bitIndex
+    {
+      # checkBitIndex(new BigInteger(n).negate()); #
+    }
+  }
+
+  // Non-negative operand judgment: n >= 0
+  judgment ⊢ IntLit: nonNeg
+  {
+    inference ⊢ Pos[n]: nonNeg
+    {
+      # checkNonNeg(new BigInteger(n)); #
+    }
+    inference ⊢ Neg[n]: nonNeg
+    {
+      # checkNonNeg(new BigInteger(n).negate()); #
+    }
+  }
+
+  // Statement well-formedness judgment
+  judgment ⊢ Stmt: stmt
+  {
+    inference ⊢ Load[n]: stmt      { ⊢ n: byteVal; }
+    inference ⊢ And[n]: stmt       { ⊢ n: byteVal; }
+    inference ⊢ Or[n]: stmt        { ⊢ n: byteVal; }
+    inference ⊢ Xor[n]: stmt       { ⊢ n: byteVal; }
+    inference ⊢ Not: stmt          { }
+    inference ⊢ Shl[n]: stmt       { ⊢ n: nonNeg; }
+    inference ⊢ Shr[n]: stmt       { ⊢ n: nonNeg; }
+    inference ⊢ Rol[n]: stmt       { ⊢ n: nonNeg; }
+    inference ⊢ Ror[n]: stmt       { ⊢ n: nonNeg; }
+    inference ⊢ SetBit[i]: stmt    { ⊢ i: bitIndex; }
+    inference ⊢ ResetBit[i]: stmt  { ⊢ i: bitIndex; }
+    inference ⊢ ToggleBit[i]: stmt { ⊢ i: bitIndex; }
+    inference ⊢ Skip: stmt         { }
+    inference ⊢ Seq[s1, s2]: stmt
+    {
+      ⊢ s1: stmt;
+      ⊢ s2: stmt;
+    }
+  }
+
+  // Program well-formedness judgment
+  judgment ⊢ Program: program
+  {
+    inference ⊢ Prog[s]: program
+    {
+      ⊢ s: stmt;
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // 6. Denotational semantics: B[[S]] : Byte -> Byte
+  // -----------------------------------------------------------------------
+  function N〚IntLit〛: #BigInteger#
+  {
+    equation N〚Pos[n]〛 = v
+    {
+      v = # new BigInteger(n) #;
+    }
+    equation N〚Neg[n]〛 = v
+    {
+      v = # new BigInteger(n).negate() #;
+    }
+  }
+
+  function B〚Stmt〛: #Integer# → #Integer#
+  {
+    equation B〚Load[n]〛(x) = y
+    {
+      v = N〚n〛;
+      y = # v.intValue() #;
+    }
+    equation B〚And[n]〛(x) = y
+    {
+      v = N〚n〛;
+      y = # x & v.intValue() #;
+    }
+    equation B〚Or[n]〛(x) = y
+    {
+      v = N〚n〛;
+      y = # x | v.intValue() #;
+    }
+    equation B〚Xor[n]〛(x) = y
+    {
+      v = N〚n〛;
+      y = # x ^ v.intValue() #;
+    }
+    equation B〚Not〛(x) = y
+    {
+      y = # 255 ^ x #;
+    }
+    equation B〚Shl[n]〛(x) = y
+    {
+      v = N〚n〛;
+      y = # shl8(x, v) #;
+    }
+    equation B〚Shr[n]〛(x) = y
+    {
+      v = N〚n〛;
+      y = # shr8(x, v) #;
+    }
+    equation B〚Rol[n]〛(x) = y
+    {
+      v = N〚n〛;
+      y = # rol8(x, v) #;
+    }
+    equation B〚Ror[n]〛(x) = y
+    {
+      v = N〚n〛;
+      y = # ror8(x, v) #;
+    }
+    equation B〚SetBit[i]〛(x) = y
+    {
+      idx = N〚i〛;
+      y = # x | (1 << idx.intValue()) #;
+    }
+    equation B〚ResetBit[i]〛(x) = y
+    {
+      idx = N〚i〛;
+      y = # x & (255 ^ (1 << idx.intValue())) #;
+    }
+    equation B〚ToggleBit[i]〛(x) = y
+    {
+      idx = N〚i〛;
+      y = # x ^ (1 << idx.intValue()) #;
+    }
+    equation B〚Skip〛(x) = y
+    {
+      y = x;
+    }
+    equation B〚Seq[s1, s2]〛(x) = y
+    {
+      x1 = B〚s1〛(x);
+      y  = B〚s2〛(x1);
+    }
+  }
+
+  function B〚Program〛: #Integer#
+  {
+    equation B〚Prog[s]〛 = y
+    {
+      x0: #Integer# = # 0 #;
+      y = B〚s〛(x0);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // 7. Natural operational semantics (big-step semantics): <S, x> -> y
+  // -----------------------------------------------------------------------
+  transition ⟨IntLit⟩ → #BigInteger#
+  {
+    step ⟨Pos[n]⟩ → v
+    {
+      v = # new BigInteger(n) #;
+    }
+    step ⟨Neg[n]⟩ → v
+    {
+      v = # new BigInteger(n).negate() #;
+    }
+  }
+
+  transition ⟨Stmt, #Integer#⟩ → #Integer#
+  {
+    step ⟨Load[n], x⟩ → y
+    {
+      ⟨n⟩ → v;
+      y = # v.intValue() #;
+    }
+    step ⟨And[n], x⟩ → y
+    {
+      ⟨n⟩ → v;
+      y = # x & v.intValue() #;
+    }
+    step ⟨Or[n], x⟩ → y
+    {
+      ⟨n⟩ → v;
+      y = # x | v.intValue() #;
+    }
+    step ⟨Xor[n], x⟩ → y
+    {
+      ⟨n⟩ → v;
+      y = # x ^ v.intValue() #;
+    }
+    step ⟨Not, x⟩ → y
+    {
+      y = # 255 ^ x #;
+    }
+    step ⟨Shl[n], x⟩ → y
+    {
+      ⟨n⟩ → v;
+      y = # shl8(x, v) #;
+    }
+    step ⟨Shr[n], x⟩ → y
+    {
+      ⟨n⟩ → v;
+      y = # shr8(x, v) #;
+    }
+    step ⟨Rol[n], x⟩ → y
+    {
+      ⟨n⟩ → v;
+      y = # rol8(x, v) #;
+    }
+    step ⟨Ror[n], x⟩ → y
+    {
+      ⟨n⟩ → v;
+      y = # ror8(x, v) #;
+    }
+    step ⟨SetBit[i], x⟩ → y
+    {
+      ⟨i⟩ → idx;
+      y = # x | (1 << idx.intValue()) #;
+    }
+    step ⟨ResetBit[i], x⟩ → y
+    {
+      ⟨i⟩ → idx;
+      y = # x & (255 ^ (1 << idx.intValue())) #;
+    }
+    step ⟨ToggleBit[i], x⟩ → y
+    {
+      ⟨i⟩ → idx;
+      y = # x ^ (1 << idx.intValue()) #;
+    }
+    step ⟨Skip, x⟩ → y
+    {
+      y = x;
+    }
+    step ⟨Seq[s1, s2], x⟩ → y
+    {
+      ⟨s1, x⟩ → x1;
+      ⟨s2, x1⟩ → y;
+    }
+  }
+
+  transition ⟨Program⟩ → #Integer#
+  {
+    step ⟨Prog[s]⟩ → y
+    {
+      x0: #Integer# = # 0 #;
+      ⟨s, x0⟩ → y;
+    }
+  }
+}
+// -------------------------------------------------------------------------
+// end of file
+// -------------------------------------------------------------------------

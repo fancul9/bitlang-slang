@@ -1,0 +1,6 @@
+// Presentation example from Section 9
+// Expected output:
+//   DEC: 173
+//   BIN: 10101101
+//   HEX: 0xAD
+load 173

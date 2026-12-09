@@ -1,0 +1,3 @@
+// Invalid program example from Section 8: byte operand > 255
+// Expected: TypeError (byte operand 256 is out of range [0, 255])
+load 256

@@ -1,0 +1,8 @@
+// Cyclic rotation example from Section 5
+// 129 = 10000001 -> rol 1 -> 00000011 = 3
+// Expected output:
+//   DEC: 3
+//   BIN: 00000011
+//   HEX: 0x03
+load 129;
+rol 1

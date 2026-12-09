@@ -1,0 +1,15 @@
+// Example from Section 4 of the specification
+// Step-by-step:
+//   init  =   0 (00000000)
+//   load 13 ->  13 (00001101)
+//   shl 2   ->  52 (00110100)
+//   xor 7   ->  51 (00110011)
+//   not     -> 204 (11001100)
+// Expected output:
+//   DEC: 204
+//   BIN: 11001100
+//   HEX: 0xCC
+load 13;
+shl 2;
+xor 7;
+not
